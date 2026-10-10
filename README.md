@@ -1,6 +1,5 @@
 # httpseek
 
-[![Go Report Card](https://goreportcard.com/badge/github.com/wzshiming/httpseek)](https://goreportcard.com/report/github.com/wzshiming/httpseek)
 [![GoDoc](https://godoc.org/github.com/wzshiming/httpseek?status.svg)](https://godoc.org/github.com/wzshiming/httpseek)
 [![GitHub license](https://img.shields.io/github/license/wzshiming/httpseek.svg)](https://github.com/wzshiming/httpseek/blob/master/LICENSE)
 
