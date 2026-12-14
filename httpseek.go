@@ -34,6 +34,45 @@ var (
 	ErrSizeUnknown = errors.New("resource size unknown")
 )
 
+// StatusError reports an HTTP response whose status code the Seeker cannot
+// serve. It matches ErrUnsupported with errors.Is; use errors.As to inspect
+// the status code.
+type StatusError struct {
+	// StatusCode is the HTTP status code, e.g. 503.
+	StatusCode int
+	// Status is the HTTP status line, e.g. "503 Service Unavailable".
+	Status string
+}
+
+func (e *StatusError) Error() string {
+	return ErrUnsupported.Error() + ": " + e.Status
+}
+
+// Is reports whether target is ErrUnsupported.
+func (e *StatusError) Is(target error) bool {
+	return target == ErrUnsupported
+}
+
+// Temporary reports whether the status code suggests a later retry may
+// succeed: request timeouts, rate limiting and transient server errors.
+// A temporary status is not cached: the next Read requests again.
+func (e *StatusError) Temporary() bool {
+	switch e.StatusCode {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	}
+	return false
+}
+
+func newStatusError(resp *http.Response) error {
+	return &StatusError{StatusCode: resp.StatusCode, Status: resp.Status}
+}
+
 var (
 	_ io.Seeker = (*Seeker)(nil)
 	_ io.Reader = (*Seeker)(nil)
@@ -82,10 +121,11 @@ type Seeker struct {
 	opener *httpOpener
 }
 
-// Response returns the first HTTP response received from the server.
+// Response returns the first HTTP response received from the server, even
+// one whose status the Seeker cannot serve (e.g. 404 or 503).
 func (s *Seeker) Response() (*http.Response, error) {
 	if s.opener.firstResponse == nil {
-		if err := s.open(); err != nil {
+		if err := s.open(); err != nil && s.opener.firstResponse == nil {
 			return nil, err
 		}
 	}

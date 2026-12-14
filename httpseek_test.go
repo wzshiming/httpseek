@@ -550,7 +550,7 @@ func TestUnsupportedResponseCached(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
 		w.Header().Set("Content-Length", "5")
-		w.WriteHeader(http.StatusInternalServerError)
+		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, "error")
 	}))
 	defer s.Close()
@@ -572,13 +572,18 @@ func TestUnsupportedResponseCached(t *testing.T) {
 	if requests != 1 {
 		t.Fatalf("got %d requests, want 1 (error must be cached)", requests)
 	}
+	_, err = rsc.Read(buf)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("got %v, want a StatusError with code 404", err)
+	}
 
 	resp, err := rsc.Response()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("got status %d, want 500", resp.StatusCode)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("got status %d, want 404", resp.StatusCode)
 	}
 	if resp.ContentLength != 0 {
 		t.Fatalf("got ContentLength %d, want 0", resp.ContentLength)
@@ -592,6 +597,50 @@ func TestUnsupportedResponseCached(t *testing.T) {
 	}
 	if len(body) != 0 {
 		t.Fatalf("got %q, want empty body", body)
+	}
+}
+
+func TestTemporaryStatusNotCached(t *testing.T) {
+	ctx := context.Background()
+
+	var requests int
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = io.WriteString(w, "Hello")
+	}))
+	defer s.Close()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rsc := NewSeeker(ctx, s.Client().Transport, req)
+	defer rsc.Close()
+
+	_, err = rsc.Read(make([]byte, 1))
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusServiceUnavailable || !statusErr.Temporary() {
+		t.Fatalf("got %v, want a temporary StatusError with code 503", err)
+	}
+	// The temporary failure is not cached: the next Read requests again.
+	got, err := io.ReadAll(rsc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "Hello" || requests != 2 {
+		t.Fatalf("got %q after %d requests, want %q after 2", got, requests, "Hello")
+	}
+	// Response still reports the first response received.
+	resp, err := rsc.Response()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("got status %d, want 503", resp.StatusCode)
 	}
 }
 

@@ -263,6 +263,42 @@ func TestOpenSeekerUnsupportedSticky(t *testing.T) {
 	}
 }
 
+type temporaryErr struct{}
+
+func (temporaryErr) Error() string   { return "temporarily unavailable" }
+func (temporaryErr) Is(t error) bool { return t == ErrUnsupported }
+func (temporaryErr) Temporary() bool { return true }
+
+// flakyOpener fails its first open with a temporary ErrUnsupported.
+type flakyOpener struct {
+	*testOpener
+	failed bool
+}
+
+func (o *flakyOpener) OpenRange(validator string, start, end int64) (OpenResult, error) {
+	if !o.failed {
+		o.failed = true
+		return OpenResult{Size: -1, Start: start, End: end}, temporaryErr{}
+	}
+	return o.testOpener.OpenRange(validator, start, end)
+}
+
+func TestOpenSeekerTemporaryNotSticky(t *testing.T) {
+	rsc := NewOpenSeeker(&flakyOpener{testOpener: &testOpener{content: []byte("Hello"), sizeKnown: true}})
+	defer rsc.Close()
+
+	if _, err := rsc.Read(make([]byte, 1)); !errors.Is(err, temporaryErr{}) {
+		t.Fatalf("got %v, want the temporary error", err)
+	}
+	got, err := io.ReadAll(rsc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "Hello" {
+		t.Fatalf("got %q, want %q", got, "Hello")
+	}
+}
+
 // strayBodyOpener violates the Opener contract by returning a body
 // alongside a failed open.
 type strayBodyOpener struct {
