@@ -20,7 +20,11 @@ type Opener interface {
 	// A negative start requests the suffix of length end; the resolved range
 	// is reported back in the result.
 	// Implementations report ErrRangeNotSatisfiable for a range beyond EOF and
-	// ErrUnsupported for other unsupported opens; the result's Size stays
+	// ErrUnsupported for other unsupported opens. These two are cached, so
+	// later Reads report them without opening again, unless the error
+	// implements Temporary() bool and reports true: a temporary failure
+	// (e.g. HTTP 503) is returned as is, and the next Read opens again.
+	// The result's Size stays
 	// meaningful alongside these two errors, and its Validator alongside
 	// ErrRangeNotSatisfiable.
 	// A non-empty validator argument requires the content to still match it;
@@ -162,6 +166,13 @@ func (s *OpenSeeker) Read(p []byte) (n int, err error) {
 	return n, err
 }
 
+// isTemporary reports whether err implements Temporary() bool and reports
+// true, marking a failure that a later attempt may not repeat.
+func isTemporary(err error) bool {
+	var t interface{ Temporary() bool }
+	return errors.As(err, &t) && t.Temporary()
+}
+
 // stickyErr reports the cached error from the last unsupported open.
 // A range beyond EOF reads as io.EOF, matching file semantics.
 func (s *OpenSeeker) stickyErr() error {
@@ -169,13 +180,6 @@ func (s *OpenSeeker) stickyErr() error {
 		return io.EOF
 	}
 	return s.err
-}
-
-// clearErr discards the error cached from the last unsupported open, so the
-// next Read opens again. Retry layers call it to make a retry reach the
-// source instead of replaying the cached failure.
-func (s *OpenSeeker) clearErr() {
-	s.err = nil
 }
 
 // Seek sets the offset for the next Read to the specified offset.
@@ -253,7 +257,7 @@ func (s *OpenSeeker) probeSize() error {
 			s.sizeKnown = true
 			return nil
 		}
-	} else if !errors.Is(err, ErrUnsupported) {
+	} else if !errors.Is(err, ErrUnsupported) || isTemporary(err) {
 		return err
 	}
 	// The probe was inconclusive; an open may still report the size.
@@ -278,7 +282,8 @@ func (s *OpenSeeker) open() error {
 		_ = res.Body.Close()
 		res.Body = nil
 	}
-	if err != nil && !errors.Is(err, ErrRangeNotSatisfiable) && !errors.Is(err, ErrUnsupported) {
+	if err != nil && (isTemporary(err) || !errors.Is(err, ErrRangeNotSatisfiable) && !errors.Is(err, ErrUnsupported)) {
+		// Not cached: a later Read opens again.
 		return err
 	}
 	if verr := s.checkValidator(res.Validator); verr != nil {

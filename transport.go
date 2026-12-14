@@ -52,12 +52,12 @@ func RetryWithBackoff(maxRetries int, base time.Duration) func(*http.Request, in
 }
 
 // IsPermanentError reports whether err is one a retry cannot fix: the content
-// changed, the server cannot serve the range, or it answered with a status
-// that is not temporary (see StatusError.Temporary).
+// changed, the server cannot serve the range, or the open is unsupported.
+// An error implementing Temporary() bool that reports true, such as a
+// StatusError for HTTP 503, is never permanent.
 func IsPermanentError(err error) bool {
-	var statusErr *StatusError
-	if errors.As(err, &statusErr) {
-		return !statusErr.Temporary()
+	if isTemporary(err) {
+		return false
 	}
 	return errors.Is(err, ErrContentChanged) ||
 		errors.Is(err, ErrRangeNotSatisfiable) ||

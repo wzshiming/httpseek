@@ -55,6 +55,7 @@ func (e *StatusError) Is(target error) bool {
 
 // Temporary reports whether the status code suggests a later retry may
 // succeed: request timeouts, rate limiting and transient server errors.
+// A temporary status is not cached: the next Read requests again.
 func (e *StatusError) Temporary() bool {
 	switch e.StatusCode {
 	case http.StatusRequestTimeout,
@@ -120,10 +121,11 @@ type Seeker struct {
 	opener *httpOpener
 }
 
-// Response returns the first HTTP response received from the server.
+// Response returns the first HTTP response received from the server, even
+// one whose status the Seeker cannot serve (e.g. 404 or 503).
 func (s *Seeker) Response() (*http.Response, error) {
 	if s.opener.firstResponse == nil {
-		if err := s.open(); err != nil {
+		if err := s.open(); err != nil && s.opener.firstResponse == nil {
 			return nil, err
 		}
 	}
