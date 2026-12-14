@@ -43,6 +43,11 @@ defer resp.Body.Close()
 // resp.Body retries and resumes on transient read errors.
 ```
 
+`RetryWithBackoff` gives up at once on errors a retry cannot fix (see
+`IsPermanentError`): a changed resource, an unsatisfiable range, or an HTTP
+status that is not transient. Transient statuses (408, 429, 500, 502, 503,
+504) surface as `*StatusError` and are retried like connection errors.
+
 Content consistency across reconnects is guarded with `If-Range` and
 ETag/Last-Modified validation; a changed file surfaces `ErrContentChanged`
 instead of mixed content.

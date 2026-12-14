@@ -21,6 +21,8 @@ func NewMustReaderTransport(baseTransport http.RoundTripper, errorHandler func(*
 
 // RetryWithBackoff returns an error handler for NewMustReaderTransport that retries
 // up to maxRetries times with exponential backoff starting at base (no sleep if base <= 0).
+// Errors that a retry cannot fix, as classified by IsPermanentError, are
+// returned at once.
 func RetryWithBackoff(maxRetries int, base time.Duration) func(*http.Request, int, error) error {
 	const maxBackoff = 30 * time.Second
 	return func(req *http.Request, retry int, err error) error {
@@ -28,7 +30,7 @@ func RetryWithBackoff(maxRetries int, base time.Duration) func(*http.Request, in
 		if contextErr := ctx.Err(); contextErr != nil {
 			return errors.Join(err, contextErr)
 		}
-		if retry >= maxRetries {
+		if retry >= maxRetries || IsPermanentError(err) {
 			return err
 		}
 		if base <= 0 {
@@ -47,6 +49,23 @@ func RetryWithBackoff(maxRetries int, base time.Duration) func(*http.Request, in
 			return nil
 		}
 	}
+}
+
+// IsPermanentError reports whether err is one a retry cannot fix: the content
+// changed, the server cannot serve the range, or it answered with a status
+// that is not temporary (see StatusError.Temporary).
+func IsPermanentError(err error) bool {
+	var statusErr *StatusError
+	if errors.As(err, &statusErr) {
+		return !statusErr.Temporary()
+	}
+	return errors.Is(err, ErrContentChanged) ||
+		errors.Is(err, ErrRangeNotSatisfiable) ||
+		errors.Is(err, ErrCodeForByteRange) ||
+		errors.Is(err, ErrNoContentRange) ||
+		errors.Is(err, ErrInvalidContentRange) ||
+		errors.Is(err, ErrSizeUnknown) ||
+		errors.Is(err, ErrUnsupported)
 }
 
 func (t *mustReaderTransport) roundTrip(retry int, r *http.Request) (resp *http.Response, err error) {

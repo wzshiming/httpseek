@@ -4,6 +4,12 @@ import (
 	"io"
 )
 
+// errClearer is implemented by readers that cache open failures, such as
+// OpenSeeker; a retry clears the cache so it really tries again.
+type errClearer interface {
+	clearErr()
+}
+
 type mustReadSeeker struct {
 	readSeeker   io.ReadSeeker
 	errorHandler func(int, error) error
@@ -66,6 +72,10 @@ func (r *mustReadSeeker) Read(p []byte) (n int, err error) {
 		if n != 0 {
 			// Partial data was read; report it and let the next Read continue.
 			return n, nil
+		}
+		if c, ok := r.readSeeker.(errClearer); ok {
+			// A cached failure would replay without reaching the source.
+			c.clearErr()
 		}
 		// Restore the position in case the underlying reader drifted.
 		if _, serr := r.readSeeker.Seek(r.offset, io.SeekStart); serr != nil {

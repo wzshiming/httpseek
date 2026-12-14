@@ -171,6 +171,13 @@ func (s *OpenSeeker) stickyErr() error {
 	return s.err
 }
 
+// clearErr discards the error cached from the last unsupported open, so the
+// next Read opens again. Retry layers call it to make a retry reach the
+// source instead of replaying the cached failure.
+func (s *OpenSeeker) clearErr() {
+	s.err = nil
+}
+
 // Seek sets the offset for the next Read to the specified offset.
 // Seeking to a different offset clears the error classification cached from
 // the last unsupported open; seeking to the current offset preserves it.

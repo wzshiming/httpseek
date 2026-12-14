@@ -572,6 +572,11 @@ func TestUnsupportedResponseCached(t *testing.T) {
 	if requests != 1 {
 		t.Fatalf("got %d requests, want 1 (error must be cached)", requests)
 	}
+	_, err = rsc.Read(buf)
+	var statusErr *StatusError
+	if !errors.As(err, &statusErr) || statusErr.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("got %v, want a StatusError with code 500", err)
+	}
 
 	resp, err := rsc.Response()
 	if err != nil {

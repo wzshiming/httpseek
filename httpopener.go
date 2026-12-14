@@ -52,7 +52,7 @@ func (o *httpOpener) Size(validator string) (SizeResult, error) {
 		// Report the response's validator; the caller detects content changes.
 		return SizeResult{Size: resp.ContentLength, Validator: reportedValidator(validator, resp.Header)}, nil
 	}
-	return SizeResult{Size: -1}, fmt.Errorf("%w: %s", ErrUnsupported, resp.Status)
+	return SizeResult{Size: -1}, newStatusError(resp)
 }
 
 // responseValidator picks the best validator from a response: a strong ETag
@@ -168,7 +168,7 @@ func reader(ctx context.Context, transport http.RoundTripper, req *http.Request,
 
 	discardResponseBody(resp)
 	// An error response's validators do not describe the resource.
-	return res, resp, fmt.Errorf("%w: %s", ErrUnsupported, resp.Status)
+	return res, resp, newStatusError(resp)
 }
 
 func discardResponseBody(resp *http.Response) {
