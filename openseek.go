@@ -219,7 +219,7 @@ func (s *OpenSeeker) Seek(offset int64, whence int) (int64, error) {
 		return 0, errors.New("invalid whence")
 	}
 	if newOffset < 0 {
-		return 0, errors.New("negative offset")
+		return 0, errNegativeOffset
 	}
 
 	if s.offset < 0 {

@@ -26,9 +26,23 @@ Seeking from `io.SeekEnd` learns an unknown size with a HEAD probe, falling
 back to a ranged request when HEAD is unsupported; `Size()` reports -1 while
 the total is still unknown.
 
+`ReaderAt` implements `io.ReaderAt`: each `ReadAt` issues one bounded Range
+request, so it is safe for concurrent use and plugs into APIs such as
+`archive/zip`:
+
+``` go
+ra := httpseek.NewReaderAt(context.Background(), http.DefaultTransport, req)
+size, _ := ra.Size()
+zr, _ := zip.NewReader(ra, size)
+```
+
+Small unread remainders (up to 64 KiB) of abandoned responses are drained
+before closing, so backward seeks keep reusing the same keep-alive connection.
+
 The seek logic is protocol-agnostic: implement `Opener` (ranged opens plus a
 size probe) and wrap it with `NewOpenSeeker` / `NewRangeOpenSeeker` /
-`NewSuffixOpenSeeker` to get the same `io.ReadSeekCloser` over any resource.
+`NewSuffixOpenSeeker` to get the same `io.ReadSeekCloser` over any resource,
+or with `NewOpenReaderAt` for an `io.ReaderAt`.
 
 `NewMustReaderTransport` wraps a `http.RoundTripper` so interrupted GET downloads
 are transparently resumed with Range requests:

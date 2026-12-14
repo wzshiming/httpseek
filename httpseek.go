@@ -94,11 +94,11 @@ func NewSuffixSeeker(ctx context.Context, transport http.RoundTripper, req *http
 // end is the inclusive end byte; -1 means open-ended (read to EOF).
 // A negative start requests the suffix of the last end bytes.
 func NewRangeSeeker(ctx context.Context, transport http.RoundTripper, req *http.Request, start, end int64) *Seeker {
-	opener := &httpOpener{
+	opener := &firstResponseOpener{httpOpener: httpOpener{
 		ctx:       ctx,
 		transport: transport,
 		req:       req,
-	}
+	}}
 	return &Seeker{
 		OpenSeeker: NewRangeOpenSeeker(opener, start, end),
 		opener:     opener,
@@ -118,7 +118,7 @@ func NewSeekerWithHTTPClient(ctx context.Context, httpClient HTTPClient, req *ht
 // It is not safe for concurrent use.
 type Seeker struct {
 	*OpenSeeker
-	opener *httpOpener
+	opener *firstResponseOpener
 }
 
 // Response returns the first HTTP response received from the server, even

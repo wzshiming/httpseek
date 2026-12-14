@@ -3,6 +3,7 @@ package httpseek
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -15,17 +16,34 @@ const (
 	lastModifiedKey = "Last-Modified"
 )
 
+// maxDrainBytes is the most unread body bytes drained on Close so the
+// connection can be reused; a larger remainder closes the connection, which
+// is cheaper than downloading it.
+const maxDrainBytes = 64 << 10
+
 // httpOpener adapts an HTTP endpoint to the Opener interface on top of reader.
+// It holds no mutable state and is safe for concurrent use.
 type httpOpener struct {
-	ctx           context.Context
-	transport     http.RoundTripper
-	req           *http.Request
+	ctx       context.Context
+	transport http.RoundTripper
+	req       *http.Request
+}
+
+var _ Opener = httpOpener{}
+
+func (o httpOpener) OpenRange(validator string, start, end int64) (OpenResult, error) {
+	res, _, err := reader(o.ctx, o.transport, o.req, start, end, validator)
+	return res, err
+}
+
+// firstResponseOpener is an httpOpener that records the first response
+// received, for Seeker.Response. It is not safe for concurrent use.
+type firstResponseOpener struct {
+	httpOpener
 	firstResponse *http.Response
 }
 
-var _ Opener = (*httpOpener)(nil)
-
-func (o *httpOpener) OpenRange(validator string, start, end int64) (OpenResult, error) {
+func (o *firstResponseOpener) OpenRange(validator string, start, end int64) (OpenResult, error) {
 	res, resp, err := reader(o.ctx, o.transport, o.req, start, end, validator)
 	if o.firstResponse == nil && resp != nil {
 		o.firstResponse = resp
@@ -34,7 +52,7 @@ func (o *httpOpener) OpenRange(validator string, start, end int64) (OpenResult, 
 }
 
 // Size learns the total size with a HEAD request.
-func (o *httpOpener) Size(validator string) (SizeResult, error) {
+func (o httpOpener) Size(validator string) (SizeResult, error) {
 	req := o.req.Clone(o.ctx)
 	req.Method = http.MethodHead
 	// The base request may carry a body and range headers; the probe wants
@@ -118,12 +136,12 @@ func reader(ctx context.Context, transport http.RoundTripper, req *http.Request,
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusNoContent:
 		if readerOffset == 0 {
-			res.Body = resp.Body
+			res.Body = drainOnClose(resp)
 			res.Size = resp.ContentLength
 			res.Validator = reportedValidator(validator, resp.Header)
 			return res, resp, nil
 		}
-		resp.Body.Close()
+		closeBody(resp)
 		if validator != "" && !matchingValidator(validator, resp.Header) {
 			// A server honoring If-Range ignores Range when the validator no longer matches.
 			return res, nil, fmt.Errorf("%w: full response to a range request with If-Range", ErrContentChanged)
@@ -132,24 +150,24 @@ func reader(ctx context.Context, transport http.RoundTripper, req *http.Request,
 	case http.StatusPartialContent:
 		contentRange := resp.Header.Get(contentRangeKey)
 		if contentRange == "" {
-			resp.Body.Close()
+			closeBody(resp)
 			return res, nil, ErrNoContentRange
 		}
 
 		actualStart, actualEnd, total, ok := parseContentRange(contentRange)
 		if !ok {
-			resp.Body.Close()
+			closeBody(resp)
 			return res, nil, fmt.Errorf("%w: could not parse %q", ErrInvalidContentRange, contentRange)
 		}
 		if readerOffset >= 0 && actualStart != readerOffset {
-			resp.Body.Close()
+			closeBody(resp)
 			return res, nil, fmt.Errorf("%w: unexpected start: got %d, want %d", ErrInvalidContentRange, actualStart, readerOffset)
 		}
 		if readerOffset >= 0 && readerEnd >= 0 && actualEnd > readerEnd {
-			resp.Body.Close()
+			closeBody(resp)
 			return res, nil, fmt.Errorf("%w: unexpected end: got %d, want <= %d", ErrInvalidContentRange, actualEnd, readerEnd)
 		}
-		res.Body = resp.Body
+		res.Body = drainOnClose(resp)
 		res.Size = total
 		res.Start = actualStart
 		res.End = actualEnd
@@ -172,8 +190,49 @@ func reader(ctx context.Context, transport http.RoundTripper, req *http.Request,
 }
 
 func discardResponseBody(resp *http.Response) {
-	resp.Body.Close()
+	closeBody(resp)
 	resp.Body = http.NoBody
 	resp.ContentLength = 0
 	resp.Header.Del("Content-Length")
+}
+
+// closeBody closes an unread response body, draining it first when it is
+// small enough that reusing the connection beats opening a new one.
+func closeBody(resp *http.Response) {
+	if resp.ContentLength >= 0 && resp.ContentLength <= maxDrainBytes {
+		_, _ = io.CopyN(io.Discard, resp.Body, maxDrainBytes)
+	}
+	resp.Body.Close()
+}
+
+// drainOnClose wraps resp.Body so that closing it early drains a small
+// remainder, letting the transport reuse the connection. resp.Body is
+// replaced too, so the response and the opened stream stay the same reader.
+func drainOnClose(resp *http.Response) io.ReadCloser {
+	if resp.ContentLength < 0 {
+		// Unknown length: draining could read without bound.
+		return resp.Body
+	}
+	resp.Body = &drainingBody{rc: resp.Body, remaining: resp.ContentLength}
+	return resp.Body
+}
+
+type drainingBody struct {
+	rc        io.ReadCloser
+	remaining int64
+}
+
+func (b *drainingBody) Read(p []byte) (int, error) {
+	n, err := b.rc.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *drainingBody) Close() error {
+	if b.remaining > 0 && b.remaining <= maxDrainBytes {
+		// Reading to EOF hands the connection back to the transport's pool.
+		_, _ = io.CopyN(io.Discard, b.rc, maxDrainBytes)
+		b.remaining = 0
+	}
+	return b.rc.Close()
 }
